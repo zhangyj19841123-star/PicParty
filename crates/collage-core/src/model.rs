@@ -271,4 +271,7 @@ pub struct ExportProgress {
     pub state: String,
     pub errors: Vec<String>,
     pub paths: Vec<String>,
+    /// Collage page IDs in the same order as their successfully saved paths.
+    #[serde(default)]
+    pub saved_page_ids: Vec<String>,
 }

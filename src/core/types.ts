@@ -23,4 +23,4 @@ export interface ExportOptions { pageIds: string[]; format: 'jpg' | 'png'; quali
 export type ExportScope = 'current' | 'selected' | 'all';
 export interface CollageExportSettings { scope: ExportScope; format: ExportOptions['format']; quality: number }
 export interface ProjectOutputSettings { export?: CollageExportSettings; watermark?: WatermarkPresetSettings }
-export interface ExportProgress { jobId: string; completed: number; total: number; pageName: string; state: 'running' | 'cancelling' | 'cancelled' | 'completed' | 'failed'; errors: string[]; paths: string[] }
+export interface ExportProgress { jobId: string; completed: number; total: number; pageName: string; state: 'running' | 'cancelling' | 'cancelled' | 'completed' | 'failed'; errors: string[]; paths: string[]; savedPageIds?: string[] }

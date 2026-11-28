@@ -56,6 +56,7 @@ export default function App() {
   const [pending, setPending] = useState<Pending | null>(null);
   const [projectsOpen, setProjectsOpen] = useState(false), [projectMenuOpen, setProjectMenuOpen] = useState(false), [archiveJob, setArchiveJob] = useState<string | null>(null);
   const archiveBusy = useRef(false);
+  const collageExportBusy = useRef(false);
   const [renaming, setRenaming] = useState(false), [name, setName] = useState('');
   const fileInput = useRef<HTMLInputElement>(null), projectInput = useRef<HTMLInputElement>(null), importTarget = useRef<FrameRef | undefined>(undefined);
   const newPhotoInput = useRef<HTMLInputElement>(null);
@@ -249,7 +250,12 @@ export default function App() {
     const normalized = point && nativeDropPoint(point, window.devicePixelRatio, navigator.platform);
     showDropTarget(normalized && ready && !busy && !document.querySelector('[role="dialog"]') ? frameDropAt(normalized.x, normalized.y) : null);
   };
-  closeRef.current = () => { if (archiveBusy.current) { notify('项目归档正在处理，请先取消或等待完成后退出。'); return; } if (watermarkBusy.current) { notify('批量水印正在处理，请先取消或等待完成后退出。'); return; } guarded(async () => { if (native) await getCurrentWindow().destroy(); }); };
+  closeRef.current = () => {
+    if (collageExportBusy.current) { notify('拼图正在导出，请先取消导出或等待保存完成后退出。'); return; }
+    if (archiveBusy.current) { notify('项目归档正在处理，请先取消或等待完成后退出。'); return; }
+    if (watermarkBusy.current) { notify('批量水印正在处理，请先取消或等待完成后退出。'); return; }
+    guarded(async () => { if (native) await getCurrentWindow().destroy(); });
+  };
 
   commands.current = command => {
     const focused = document.activeElement as HTMLElement | null;
@@ -311,6 +317,7 @@ export default function App() {
     if (native) {
       attach(listen<string>('menu-action', e => commands.current(e.payload)));
       attach(onWatermarkCloseBlocked(() => notify('批量水印正在处理，请先取消或等待完成后退出。')));
+      attach(listen('export-close-blocked', () => notify('拼图正在导出，请先取消导出或等待保存完成后退出。')));
       attach(listen('archive-close-blocked', () => notify('项目归档正在处理，请先取消或等待完成后退出。')));
       attach(getCurrentWebview().onDragDropEvent(event => { if (event.payload.type === 'drop') nativeDrop.current(event.payload.paths, event.payload.position); else nativeHover.current(event.payload.type === 'enter' || event.payload.type === 'over' ? event.payload.position : null); }));
       attach(getCurrentWindow().onCloseRequested(event => { event.preventDefault(); closeRef.current(); }));
@@ -420,7 +427,7 @@ export default function App() {
     {modal === 'new' && <NewProjectDialog onClose={closeModal} onCreate={options => { void workspace.newWorkspace(false, options).then(() => { closeModal(); showEditor(); }).catch(error => notify(String(error))); }} />}
     {modal === 'long' && <LongImageDialog onClose={closeModal} onCreate={async project => { await acceptProject(project, undefined, true); closeModal(); notify(`已生成长图：${project.document.width} × ${project.document.height} px，可继续调整照片和黄色框。`); }} />}
     {modal === 'watermark' && <ProjectWatermarkDialog bindToProject={!home} onClose={closeModal} onNotify={notify} onBusyChange={value => { watermarkBusy.current = value; }} />}
-    {modal === 'export' && <ExportDialog onClose={closeModal} />}
+    {modal === 'export' && <ExportDialog onClose={closeModal} onBusyChange={value => { collageExportBusy.current = value; }} />}
     {modal === 'template' && templateTarget && <SaveTemplateDialog pageId={templateTarget.pageId} projectId={templateTarget.projectId} onClose={closeModal} onSaved={name => { closeModal(); setLeftOpen(true); setTemplateLibraryReveal(value => value + 1); notify(`已保存模板「${name}」，可在左侧我的模板中使用。`); }} />}
     {modal === 'help' && <Modal title="让操作跟上你的想法" onClose={closeModal}><div className="modal-body help-body"><p>顶部「同屏」控制同时编辑几页；左侧「页内模板」控制每页照片如何排列。</p><div className="shortcut-list">{[['长图拼接','选择照片与横/竖方向，生成可自由编辑的单页长图'],['批量水印','以参考图定位图片和文字水印，批量应用到文件夹照片'],['背景颜色','点击右侧颜色块设置 RGB、吸管及保存常用颜色'],['背景图片','拖到右侧背景区，编辑背景后拖动或拖四角缩放'],['双击框内 / F','进入黄色照片框编辑，拖动框或八点调整宽高'],['单击照片 / V','拖照片移图、拖四角缩放，照片框保持不动'],['点击框外','确定照片框编辑，返回照片模式'],['多页页头勾选','勾选要导出的页面；单页不显示勾选'],['页头存为模板','单页、同屏或总览中，直接保存指定页的布局'],['G','总览 / 返回编辑'],['⌘1 — ⌘4','单页、双页、三页、四页同屏'],['⌘6 / ⌘8 / ⌘0','六页、八页、十页同屏'],['总览同屏编辑','最多选择 10 页，只显示选中的页面'],['⌘ 点击 / Shift 点击','多选页面 / 连续选择'],['点选照片','直接移图、拖四角缩放'],['拖角点 / 滚轮','缩放选中的照片'],['⌘T / Ctrl+T','自由变换：拖四角缩放、移至框外拖动旋转；Shift 吸附 15°'],['Enter / Esc','确认自由变换 / 取消本次变换'],['拖动调色标题','浮动或停靠到右侧'],['调色面板设置','调透明度和位置'],['缩略图拖动照片','在总览和底部页面中，拖到具体照片框交换'],['新增页面 ⇧⌘N','保持当前模板，新建独立空白页'],['右键照片框','置于最上层或最下层'],['拖到其他照片框','跨页移动或交换，可使用不同模板'],['右键照片','在 Photoshop 编辑，保存后自动同步'],['空格 + 拖动','平移页面视图'],['空格（总览中）','快速预览当前页'],['⌘Z / ⇧⌘Z','撤销 / 重做'],['⌘S / ⇧⌘S','保存 / 另存为'],['⌘E','从原图导出 JPG / PNG']].map(([key,label]) => <div key={key}><kbd>{key}</kbd><span>{label}</span></div>)}</div><p className="form-note">页面尺寸独立于屏幕显示。照片始终等比裁切，原图不会被修改。</p></div></Modal>}
     {previewPage && <Modal title={`第 ${s.project.pages.findIndex(p => p.id === previewPage.id) + 1} 页`} className="quick-preview" closeOnSpace onClose={closePreview}><div className="quick-preview-image"><Thumbnail project={s.project} page={previewPage} /></div><footer><button className="quiet-button" onClick={closePreview}><ArrowLeft size={14} />返回总览</button><button className="primary-button" onClick={() => { s.setActivePage(previewPage.id); s.setWorkspaceMode(1); setPreview(null); }}>编辑这一页</button></footer></Modal>}

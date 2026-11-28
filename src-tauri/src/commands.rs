@@ -77,8 +77,11 @@ pub async fn refresh_assets(assets: Vec<ImageAsset>, state: State<'_, Service>) 
 }
 
 #[tauri::command]
-pub fn start_export(project: Project, options: ExportOptions, state: State<'_, Service>) -> Result<String, String> {
-    state.start(project, options).map_err(|e| format!("{e:#}"))
+pub async fn start_export(project: Project, options: ExportOptions, app: tauri::AppHandle) -> Result<String, String> {
+    use tauri::Manager;
+    tauri::async_runtime::spawn_blocking(move || {
+        app.state::<Service>().start(project, options).map_err(|e| format!("{e:#}"))
+    }).await.map_err(|e| e.to_string())?
 }
 
 #[tauri::command]

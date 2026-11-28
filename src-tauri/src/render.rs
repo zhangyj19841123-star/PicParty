@@ -437,21 +437,25 @@ pub fn make_proxy(asset: &collage_core::ImageAsset, max_size: u32) -> Result<Rgb
     Ok(result)
 }
 
-pub fn encode_rgb(image: &RgbImage, writer: &mut impl Write, format: &str, quality: u8) -> Result<()> {
+pub fn encode_rgb(image: &RgbImage, writer: &mut (impl Write + ?Sized), format: &str, quality: u8) -> Result<()> {
+    // JPEG emits its compressed stream a few bytes at a time. Coalesce these
+    // writes before reaching an external disk or a network file handle.
+    let mut writer = std::io::BufWriter::with_capacity(128 * 1024, writer);
     match format {
         "png" => {
-            let mut encoder = image::codecs::png::PngEncoder::new_with_quality(writer, image::codecs::png::CompressionType::Default, image::codecs::png::FilterType::Adaptive);
+            let mut encoder = image::codecs::png::PngEncoder::new_with_quality(&mut writer, image::codecs::png::CompressionType::Default, image::codecs::png::FilterType::Adaptive);
             encoder.set_icc_profile(assets::srgb_profile()?)?;
             encoder.write_image(image.as_raw(), image.width(), image.height(), image::ExtendedColorType::Rgb8)?;
         }
         "jpg" => {
-            let mut encoder = jpeg_encoder::Encoder::new(writer, quality);
+            let mut encoder = jpeg_encoder::Encoder::new(&mut writer, quality);
             encoder.set_sampling_factor(jpeg_encoder::SamplingFactor::F_1_1);
             encoder.add_icc_profile(&assets::srgb_profile()?)?;
             encoder.encode(image.as_raw(), image.width() as u16, image.height() as u16, jpeg_encoder::ColorType::Rgb)?;
         }
         _ => bail!("不支持的导出格式"),
     }
+    writer.flush()?;
     Ok(())
 }
 

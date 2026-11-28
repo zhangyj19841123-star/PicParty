@@ -1,7 +1,7 @@
 {
   "name": "frame-studio",
   "private": true,
-  "version": "2.1.2-rc.2",
+  "version": "2.1.3-rc.1",
   "author": "曼陀罗",
   "license": "MIT",
   "type": "module",

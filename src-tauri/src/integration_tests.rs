@@ -1,5 +1,5 @@
 //! Exercise real source files through the same decoder, geometry, encoder and
-//! atomic output path used by IPC jobs. No WebView or proxy participates.
+//! output path used by IPC jobs. No WebView or proxy participates.
 use crate::{assets, render, service, storage};
 use collage_core::{Axis, BackgroundImage, CanvasSizing, DocumentSize, ExportOptions, Frame, ImageTransform, LayoutNode, Margin, Page, PhotoAdjustments, PhotoColorTransform, Project, Rect, ResolvedFrame, TemplateDefinition};
 use image::{ImageDecoder, ImageReader, Rgb, RgbImage, Rgba, RgbaImage};
@@ -29,6 +29,219 @@ pub(crate) fn project_with_photo(path: &Path, width: u32, height: u32) -> Projec
 
 pub(crate) fn options(directory: &Path, format: &str) -> ExportOptions {
     ExportOptions { page_ids: vec!["page".into()], format: format.into(), quality: 100, directory: directory.to_string_lossy().into(), prefix: "Test".into() }
+}
+
+fn page_color(number: usize) -> [u8; 3] {
+    [20 + number as u8 * 12, 130, 200]
+}
+
+fn numbered_photo_pages(directory: &Path, count: usize) -> Project {
+    let mut pages = Vec::new();
+    let mut sources = BTreeMap::new();
+    let first_source = directory.join("原图-1.png");
+    RgbImage::from_pixel(32, 48, Rgb(page_color(1))).save(&first_source).unwrap();
+    let mut project = project_with_photo(&first_source, 32, 48);
+    for number in 1..=count {
+        let path = directory.join(format!("原图-{number}.png"));
+        if number > 1 {
+            RgbImage::from_pixel(32, 48, Rgb(page_color(number))).save(&path).unwrap();
+        }
+        let asset = assets::inspect(&path, Some(format!("source-{number}"))).unwrap();
+        let mut page = project.pages[0].clone();
+        page.id = format!("page-{number}");
+        page.name = format!("页面 {number:02}");
+        page.frames[0].id = format!("frame-{number}");
+        page.frames[0].image_asset_id = Some(asset.id.clone());
+        sources.insert(asset.id.clone(), asset);
+        pages.push(page);
+    }
+    project.pages = pages;
+    project.assets = sources;
+    collage_core::validate_project(&project).unwrap();
+    project
+}
+
+fn run_page_batch(project: &Project, directory: &Path, format: &str, numbers: &[usize]) -> collage_core::ExportProgress {
+    let mut settings = options(&storage::prepare_export_directory(directory).unwrap(), format);
+    settings.prefix = "作品".into();
+    settings.page_ids = numbers.iter().map(|n| project.pages[n - 1].id.clone()).collect();
+    let mut progress = collage_core::ExportProgress {
+        job_id: "batch".into(), completed: 0, total: numbers.len(), page_name: String::new(),
+        state: "running".into(), paths: vec![], errors: vec![], saved_page_ids: vec![],
+    };
+    service::export_selected_pages(project, &settings, &AtomicBool::new(false), &mut progress, &std::sync::Mutex::new(()), |update| {
+        assert_eq!(update.paths.len(), update.saved_page_ids.len());
+        assert_eq!(update.paths.len() + update.errors.len(), update.completed);
+    }).unwrap();
+    assert_eq!(progress.completed, numbers.len());
+    progress
+}
+
+fn assert_batch_images(progress: &collage_core::ExportProgress, expected: &[usize], suffix: &str, format: &str) {
+    assert_eq!(progress.saved_page_ids, expected.iter().map(|n| format!("page-{n}")).collect::<Vec<_>>());
+    assert_eq!(progress.paths.len(), expected.len());
+    for (path, number) in progress.paths.iter().map(Path::new).zip(expected) {
+        assert_eq!(path.file_name().unwrap().to_str().unwrap(), format!("作品-{number:02}{suffix}.{format}"));
+        let reader = ImageReader::open(path).unwrap().with_guessed_format().unwrap();
+        assert_eq!(reader.format(), Some(if format == "jpg" { image::ImageFormat::Jpeg } else { image::ImageFormat::Png }));
+        let pixels = reader.decode().unwrap().into_rgb8();
+        assert_eq!(pixels.dimensions(), (32, 48));
+        assert!(pixels.pixels().all(|p| p.0.iter().zip(page_color(*number)).all(|(a,b)| a.abs_diff(b) <= 2)));
+    }
+}
+
+#[test]
+fn batch_export_four_jpegs_single_nonconsecutive_and_twelve_pages_match_the_requested_photos() {
+    let originals = tempfile::tempdir().unwrap();
+    let out = tempfile::tempdir().unwrap();
+    let project = numbered_photo_pages(originals.path(), 12);
+    let mut four_pages = project.clone();
+    four_pages.pages.truncate(4);
+    for (document, ids, suffix, format) in [
+        (&four_pages, vec![1, 2, 3, 4], "", "jpg"),
+        (&four_pages, vec![1, 2, 3, 4], "-1", "jpg"),
+        (&project, vec![9], "", "jpg"),
+        (&project, vec![12, 2, 7], "", "png"),
+    ] {
+        let progress = run_page_batch(document, out.path(), format, &ids);
+        assert!(progress.errors.is_empty(), "{:?}", progress.errors);
+        let mut expected = ids;
+        expected.sort_unstable();
+        assert_batch_images(&progress, &expected, suffix, format);
+    }
+    let all = (1..=12).collect::<Vec<_>>();
+    let separate_out = tempfile::tempdir().unwrap();
+    let progress = run_page_batch(&project, separate_out.path(), "png", &all);
+    assert!(progress.errors.is_empty(), "{:?}", progress.errors);
+    assert_batch_images(&progress, &all, "", "png");
+}
+
+#[test]
+fn batch_export_skips_a_missing_source_and_retries_only_the_recovered_page() {
+    let originals = tempfile::tempdir().unwrap();
+    let out = tempfile::tempdir().unwrap();
+    let project = numbered_photo_pages(originals.path(), 4);
+    let source = originals.path().join("原图-2.png");
+    let bytes = fs::read(&source).unwrap();
+    fs::remove_file(&source).unwrap();
+    let result = run_page_batch(&project, out.path(), "jpg", &[1, 2, 3, 4]);
+    assert_eq!(result.errors.len(), 1);
+    assert!(result.errors[0].contains("第 2 页"));
+    assert_batch_images(&result, &[1, 3, 4], "", "jpg");
+    assert!(!out.path().join("作品-02.jpg").exists());
+    fs::write(source, bytes).unwrap();
+    let retry = run_page_batch(&project, out.path(), "jpg", &[2]);
+    assert!(retry.errors.is_empty(), "{:?}", retry.errors);
+    assert_batch_images(&retry, &[2], "", "jpg");
+}
+
+#[test]
+fn batch_export_every_nonempty_selection_of_four_pages() {
+    let originals = tempfile::tempdir().unwrap();
+    let project = numbered_photo_pages(originals.path(), 4);
+    for mask in 1..16 {
+        let out = tempfile::tempdir().unwrap();
+        let selected = (1..=4).filter(|n| mask & (1 << (n - 1)) != 0).collect::<Vec<_>>();
+        let progress = run_page_batch(&project, out.path(), "jpg", &selected);
+        assert!(progress.errors.is_empty(), "{:?}", progress.errors);
+        assert_batch_images(&progress, &selected, "", "jpg");
+        for number in 1..=4 {
+            assert_eq!(out.path().join(format!("作品-{number:02}.jpg")).exists(), selected.contains(&number));
+        }
+    }
+}
+
+#[test]
+#[ignore = "writes and syncs 1,000 real images; run when checking the project page limit"]
+fn batch_export_at_the_thousand_page_limit_writes_every_numbered_image() {
+    let originals = tempfile::tempdir().unwrap();
+    let out = tempfile::tempdir().unwrap();
+    let mut project = numbered_photo_pages(originals.path(), 1);
+    let first = project.pages[0].clone();
+    project.pages = (1..=1000).map(|number| {
+        let mut page = first.clone();
+        page.id = format!("page-{number}");
+        page.frames[0].id = format!("frame-{number}");
+        page
+    }).collect();
+    collage_core::validate_project(&project).unwrap();
+    let numbers = (1..=project.pages.len()).collect::<Vec<_>>();
+    let result = run_page_batch(&project, out.path(), "jpg", &numbers);
+    assert!(result.errors.is_empty(), "{:?}", result.errors);
+    assert_eq!(result.paths.len(), numbers.len());
+    assert_eq!(result.saved_page_ids.len(), numbers.len());
+    for ((number, path), id) in numbers.iter().zip(&result.paths).zip(&result.saved_page_ids) {
+        assert_eq!(*id, format!("page-{number}"));
+        assert_eq!(Path::new(path), out.path().join(format!("作品-{number:02}.jpg")));
+        let pixels = image::open(path).unwrap().into_rgb8();
+        assert_eq!(pixels.dimensions(), (32, 48));
+        assert!(pixels.get_pixel(16, 24).0.iter().zip(page_color(1)).all(|(a,b)| a.abs_diff(b) <= 2));
+    }
+}
+
+#[test]
+#[ignore = "renders four 32.7-megapixel photographs for native release acceptance"]
+fn batch_export_four_full_resolution_jpegs_with_alternating_templates() {
+    let originals = tempfile::tempdir().unwrap();
+    let out = tempfile::tempdir().unwrap();
+    let mut project = numbered_photo_pages(originals.path(), 4);
+    project.document.width = 4672.0;
+    project.document.height = 7008.0;
+
+    let mut paired = project.templates["full"].clone();
+    paired.id = "paired".into();
+    paired.root = LayoutNode::Split {
+        axis: Axis::X, parameter: "columns".into(), children: vec![
+            LayoutNode::Leaf { slot_id: "photo".into() }, LayoutNode::Leaf { slot_id: "second".into() },
+        ],
+    };
+    paired.defaults.insert("columns".into(), vec![0.5, 0.5]);
+    paired.slot_order.push("second".into());
+    project.templates.insert(paired.id.clone(), paired);
+    for number in [2, 4] {
+        let page = &mut project.pages[number - 1];
+        page.template_id = "paired".into();
+        let mut right = page.frames[0].clone();
+        right.id = format!("right-{number}");
+        right.slot_id = "second".into();
+        right.image_asset_id = Some(format!("source-{}", number - 1));
+        page.frames.push(right);
+    }
+    collage_core::validate_project(&project).unwrap();
+    let progress = run_page_batch(&project, out.path(), "jpg", &[1, 2, 3, 4]);
+    assert!(progress.errors.is_empty(), "{:?}", progress.errors);
+    assert_eq!(progress.saved_page_ids, ["page-1", "page-2", "page-3", "page-4"]);
+    assert_eq!(progress.paths.len(), 4);
+    for (index, path) in progress.paths.iter().enumerate() {
+        let number = index + 1;
+        let mut decoder = ImageReader::open(path).unwrap().with_guessed_format().unwrap().into_decoder().unwrap();
+        assert_eq!(decoder.dimensions(), (4672, 7008));
+        assert!(decoder.icc_profile().unwrap().is_some());
+        let image = image::DynamicImage::from_decoder(decoder).unwrap().into_rgb8();
+        for (x, expected) in [(1168, number), (3504, if number % 2 == 0 { number - 1 } else { number })] {
+            assert!(image.get_pixel(x, 3504).0.iter().zip(page_color(expected)).all(|(a,b)| a.abs_diff(b) <= 2));
+        }
+    }
+}
+
+#[test]
+#[ignore = "set PICPARTY_READONLY_TEST_VOLUME to a mounted read-only test image"]
+fn read_only_export_volume_reports_why_before_attempting_a_page() {
+    let root = std::env::var_os("PICPARTY_READONLY_TEST_VOLUME").expect("provide the read-only test image mount");
+    let directory = Path::new(&root);
+    let error = storage::prepare_export_directory(directory).unwrap_err();
+    assert!(error.to_string().contains("只读"), "{error:#}");
+    assert_eq!(error.downcast_ref::<std::io::Error>().unwrap().kind(), std::io::ErrorKind::ReadOnlyFilesystem);
+}
+
+#[test]
+#[ignore = "set PICPARTY_FULL_TEST_VOLUME to a writable test image with no remaining space"]
+fn full_export_volume_reports_why_before_attempting_a_page() {
+    let root = std::env::var_os("PICPARTY_FULL_TEST_VOLUME").expect("provide the full test image mount");
+    let directory = Path::new(&root);
+    let error = storage::prepare_export_directory(directory).unwrap_err();
+    assert!(error.to_string().contains("空间"), "{error:#}");
+    assert_eq!(error.downcast_ref::<std::io::Error>().unwrap().kind(), std::io::ErrorKind::StorageFull);
 }
 
 fn add_background(project: &mut Project, path: &Path, opacity: f64) {

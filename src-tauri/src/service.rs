@@ -84,14 +84,14 @@ impl Service {
             while let Ok(job) = receiver.recv() {
                 let mut progress = job.progress;
                 let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    export_job(&worker_shared, &worker_app, &job.project, &job.options, &job.cancel, &mut progress)
+                    export_selected_pages(&job.project, &job.options, &job.cancel, &mut progress,
+                        &worker_shared.image_gate, |value| publish(&worker_shared, &worker_app, value))
                 }));
                 match outcome {
                     Err(_) => { progress.errors.push("图像任务异常退出，本次未完成页面没有写入".into()); progress.state = "failed".into(); }
-                    Ok(Err(error)) if !job.cancel.load(Ordering::Relaxed) => { progress.errors.push(format!("{error:#}")); progress.state = "failed".into(); }
-                    _ => {
-                        progress.state = if job.cancel.load(Ordering::Relaxed) { "cancelled" } else if progress.paths.is_empty() && !progress.errors.is_empty() { "failed" } else { "completed" }.into();
-                    }
+                    Ok(Err(_)) if job.cancel.load(Ordering::Relaxed) => { progress.state = "cancelled".into(); }
+                    Ok(Err(error)) => { progress.errors.push(format!("{error:#}")); progress.state = "failed".into(); }
+                    Ok(Ok(())) => { progress.state = if progress.errors.is_empty() { "completed" } else { "failed" }.into(); }
                 }
                 publish(&worker_shared, &worker_app, &progress);
                 worker_shared.jobs.lock().unwrap_or_else(|e| e.into_inner()).remove(&progress.job_id);
@@ -107,8 +107,7 @@ impl Service {
         if options.page_ids.is_empty() || options.page_ids.len() > 1000 { bail!("请选择要导出的页面"); }
         let ids: BTreeSet<_> = options.page_ids.iter().collect();
         if ids.len() != options.page_ids.len() || ids.iter().any(|id| !project.pages.iter().any(|page| &page.id == *id)) { bail!("导出页面选择无效"); }
-        let directory = Path::new(&options.directory).canonicalize().context("导出文件夹不存在或无法访问")?;
-        if !directory.is_dir() { bail!("请选择导出文件夹"); }
+        let directory = storage::prepare_export_directory(Path::new(&options.directory))?;
         // Validate authorization without replacing the immutable document's
         // assets with the newest relink. Undo may legitimately reference an
         // older authorized original. Rendering still checks its fingerprint.
@@ -116,7 +115,7 @@ impl Service {
         let job_id = Uuid::new_v4().to_string();
         let progress = ExportProgress {
             job_id: job_id.clone(), completed: 0, total: options.page_ids.len(),
-            page_name: "等待导出".into(), state: "running".into(), errors: vec![], paths: vec![],
+            page_name: "等待导出".into(), state: "running".into(), errors: vec![], paths: vec![], saved_page_ids: vec![],
         };
         let cancel = Arc::new(AtomicBool::new(false));
         self.shared.jobs.lock().unwrap_or_else(|e| e.into_inner()).insert(job_id.clone(), cancel.clone());
@@ -134,16 +133,16 @@ impl Service {
     pub fn cancel(&self, job_id: &str) -> Result<()> {
         if let Some(cancel) = self.shared.jobs.lock().unwrap_or_else(|e| e.into_inner()).get(job_id) {
             cancel.store(true, Ordering::Relaxed);
-        } else { return Ok(()); }
-        if let Some(mut progress) = self.status(job_id) {
-            progress.state = "cancelling".into();
-            publish(&self.shared, &self.app, &progress);
         }
         Ok(())
     }
 
     pub fn status(&self, job_id: &str) -> Option<ExportProgress> {
         self.shared.progress.lock().unwrap_or_else(|e| e.into_inner()).get(job_id).cloned()
+    }
+
+    pub fn has_active_exports(&self) -> bool {
+        !self.shared.jobs.lock().unwrap_or_else(|e| e.into_inner()).is_empty()
     }
 }
 
@@ -157,43 +156,47 @@ fn publish(shared: &Shared, app: &AppHandle, progress: &ExportProgress) {
     let _ = app.emit("export-progress", progress);
 }
 
-fn export_job(shared: &Shared, app: &AppHandle, project: &Project, options: &ExportOptions, cancel: &AtomicBool, progress: &mut ExportProgress) -> Result<()> {
+pub(crate) fn export_selected_pages(
+    project: &Project, options: &ExportOptions, cancel: &AtomicBool, progress: &mut ExportProgress,
+    image_gate: &Mutex<()>, mut report: impl FnMut(&ExportProgress),
+) -> Result<()> {
     let selected: BTreeSet<_> = options.page_ids.iter().collect();
     let prefix = storage::safe_prefix(&options.prefix);
     for (index, page) in project.pages.iter().enumerate() {
         if !selected.contains(&page.id) { continue; }
         render::check_cancel(cancel)?;
         progress.page_name = page.name.clone();
-        publish(shared, app, progress);
+        report(progress);
         let page_result: Result<PathBuf> = (|| {
-            let _gate = shared.image_gate.lock().unwrap_or_else(|e| e.into_inner());
+            let _gate = image_gate.lock().unwrap_or_else(|e| e.into_inner());
             write_page(project, page, options, &format!("{prefix}-{:02}", index + 1), cancel)
         })();
         // Record committed pages even if cancellation arrives directly after the rename.
         // The user must always see every file this job actually produced.
+        let page_failed = page_result.is_err();
         match page_result {
-            Ok(path) => progress.paths.push(path.to_string_lossy().to_string()),
+            Ok(path) => {
+                progress.paths.push(path.to_string_lossy().to_string());
+                progress.saved_page_ids.push(page.id.clone());
+            }
             Err(error) => {
-                render::check_cancel(cancel)?;
                 progress.errors.push(format!("第 {} 页「{}」：{error:#}", index + 1, page.name));
             }
         }
         progress.completed += 1;
-        publish(shared, app, progress);
+        report(progress);
+        if page_failed { render::check_cancel(cancel)?; }
     }
     Ok(())
 }
 
-/// One page is invisible until it is fully encoded, synced, and cancellation checked.
+/// Encode off the final path; report success only after the entire file is published.
 pub(crate) fn write_page(project: &Project, page: &Page, options: &ExportOptions, stem: &str, cancel: &AtomicBool) -> Result<PathBuf> {
     render::check_cancel(cancel)?;
     let bitmap = render::render_page(project, page, cancel)?;
     let directory = Path::new(&options.directory);
-    let mut temp = tempfile::NamedTempFile::new_in(directory)?;
-    render::encode_rgb(&bitmap, temp.as_file_mut(), &options.format, options.quality)?;
-    temp.as_file().sync_all()?;
-    render::check_cancel(cancel)?;
-    storage::commit_export(temp, directory, stem, &options.format)
+    storage::write_export(directory, stem, &options.format, cancel,
+        |file| render::encode_rgb(&bitmap, file, &options.format, options.quality))
 }
 
 impl Shared {

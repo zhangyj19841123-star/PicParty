@@ -19,7 +19,7 @@ fn setup() -> (tempfile::TempDir, Options) {
 }
 fn progress(options: &Options) -> ExportProgress {
     ExportProgress { job_id: "test-watermark".into(), completed: 0, total: options.assets.len(), page_name: "等待".into(),
-        state: "running".into(), paths: vec![], errors: vec![] }
+        state: "running".into(), paths: vec![], errors: vec![], saved_page_ids: vec![] }
 }
 fn files(directory: &str) -> usize { fs::read_dir(directory).unwrap().count() }
 

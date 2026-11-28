@@ -77,7 +77,7 @@ export async function startExport(project: Project, options: ExportOptions): Pro
   return invoke('start_export', { project, options });
 }
 export async function cancelExport(jobId: string): Promise<void> { return invoke('cancel_export', { jobId }); }
-export async function getExportProgress(jobId: string): Promise<ExportProgress> { return invoke('get_export_progress', { jobId }); }
+export async function getExportProgress(jobId: string): Promise<ExportProgress | null> { return invoke('get_export_progress', { jobId }); }
 export async function onExportProgress(callback: (progress: ExportProgress) => void) {
   if (!native) return () => {};
   return listen<ExportProgress>('export-progress', event => callback(event.payload));

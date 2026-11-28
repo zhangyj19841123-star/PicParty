@@ -198,7 +198,7 @@ impl WatermarkService {
         if let Some(text) = &options.text { TextLayout::new(text)?; }
         let job_id = Uuid::new_v4().to_string();
         let progress = ExportProgress { job_id: job_id.clone(), completed: 0, total: options.assets.len(),
-            page_name: "等待添加水印".into(), state: "running".into(), errors: vec![], paths: vec![] };
+            page_name: "等待添加水印".into(), state: "running".into(), errors: vec![], paths: vec![], saved_page_ids: vec![] };
         let cancel = Arc::new(AtomicBool::new(false));
         self.state.jobs.lock().unwrap_or_else(|e| e.into_inner()).insert(job_id.clone(), cancel.clone());
         publish(&self.state, &self.app, &progress);
@@ -483,12 +483,9 @@ fn write_prepared_photo(photo: &ImageAsset, options: &Options, text: Option<&Tex
     } else { None };
     render_layers(&mut bitmap, (photo.width, photo.height), image, options.text.as_ref().zip(text), cancel)?;
     let directory = Path::new(&options.directory);
-    let mut temp = tempfile::NamedTempFile::new_in(directory)?;
-    render::encode_rgb(&bitmap, temp.as_file_mut(), &options.format, options.quality)?;
-    temp.as_file().sync_all()?;
-    render::check_cancel(cancel)?;
     let name = Path::new(&photo.file_name).file_stem().unwrap_or_default().to_string_lossy();
-    storage::commit_export(temp, directory, &format!("{}-水印", storage::safe_prefix(&name)), &options.format)
+    storage::write_export(directory, &format!("{}-水印", storage::safe_prefix(&name)), &options.format, cancel,
+        |file| render::encode_rgb(&bitmap, file, &options.format, options.quality))
 }
 
 #[cfg(test)]

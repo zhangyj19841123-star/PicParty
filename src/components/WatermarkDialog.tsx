@@ -11,7 +11,7 @@ import type { ExportProgress, ImageAsset } from '../core/types';
 import { defaultTextWatermark, hasWatermarkLayer, normalizeTextWatermark, normalizeWatermarkPreset, type WatermarkPresetSettings } from '../core/watermarkSettings';
 import { useWatermarkPreferences, type WatermarkLastSettings } from '../state/watermarkPreferences';
 import { canRemoveWatermarkLayer, initialWatermarkHistory, removeWatermarkLayer, selectWatermarkReference as updateReference, watermarkHistoryReducer, type WatermarkEdit } from './watermarkEditHistory';
-import { acceptWatermarkProgress, isWatermarkJobActive } from './watermarkJobState';
+import { acceptExportProgress, isExportJobActive } from './exportJobState';
 import './WatermarkDialog.css';
 
 interface WatermarkDialogProps {
@@ -93,7 +93,7 @@ export function WatermarkDialog({ onClose, onNotify, onBusyChange, projectPreset
   projectChange.current = onProjectPresetChange;
   const lastProjectPreset = useRef(JSON.stringify(initialPreset));
   const batchList = useRef<HTMLDivElement>(null);
-  const active = isWatermarkJobActive(progress, starting);
+  const active = isExportJobActive(progress, starting);
   const locked = active || loading !== null;
   const photos = useMemo(() => scan?.assets.filter(asset => asset.originalPath !== preset.watermarkPath) ?? [], [scan, preset.watermarkPath]);
   const pageCount = Math.max(1, Math.ceil(photos.length / BATCH_PAGE_SIZE));
@@ -157,7 +157,7 @@ export function WatermarkDialog({ onClose, onNotify, onBusyChange, projectPreset
   };
   const acceptProgress = (incoming: ExportProgress) => {
     const id = jobRef.current;
-    if (mounted.current && id) setProgress(current => acceptWatermarkProgress(current, incoming, id));
+    if (mounted.current && id) setProgress(current => acceptExportProgress(current, incoming, id));
   };
 
   useEffect(() => {
@@ -254,7 +254,7 @@ export function WatermarkDialog({ onClose, onNotify, onBusyChange, projectPreset
         const latest = await getWatermarkProgress(jobId);
         if (disposed) return;
         if (latest) acceptProgress(latest);
-        else setProgress(current => current && isWatermarkJobActive(current) ? {
+        else setProgress(current => current && isExportJobActive(current) ? {
           ...current, state: 'failed', errors: [...current.errors, '后台任务已不存在，请检查输出文件夹后重新开始。'],
         } : current);
       } catch (failure) { if (!disposed) setError(`暂时无法读取进度：${errorText(failure)}`); }
@@ -274,7 +274,7 @@ export function WatermarkDialog({ onClose, onNotify, onBusyChange, projectPreset
   }, [progress, active, onClose]);
 
   const requestClose = () => {
-    if (startingRef.current || isWatermarkJobActive(progress)) {
+    if (startingRef.current || isExportJobActive(progress)) {
       setCloseWarning(true);
       return;
     }
@@ -421,7 +421,7 @@ export function WatermarkDialog({ onClose, onNotify, onBusyChange, projectPreset
     const id = jobRef.current;
     if (!id || progress?.state === 'cancelling') return;
     closeAfterCancel.current = thenClose;
-    setProgress(current => current && isWatermarkJobActive(current) ? { ...current, state: 'cancelling' } : current);
+    setProgress(current => current && isExportJobActive(current) ? { ...current, state: 'cancelling' } : current);
     try {
       await cancelWatermark(id);
       const latest = await getWatermarkProgress(id);

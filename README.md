@@ -1,6 +1,6 @@
 # 拼图派 PicParty · 摄影拼图工作台
 
-拼图派 PicParty 是面向摄影师的 macOS 拼图、自由排版和批量水印应用。`2.1.2-rc.2` 为 Apple Silicon 候选版，原生部署目标为 macOS 13.0，前端目标为 Safari 16。
+拼图派 PicParty 是面向摄影师的 macOS 拼图、自由排版和批量水印应用。`2.1.3-rc.1` 为 Apple Silicon 候选版，原生部署目标为 macOS 13.0，前端目标为 Safari 16。
 
 **作者 / Author：曼陀罗 · © 2026 · [MIT License](LICENSE)**
 
@@ -24,7 +24,9 @@ This Mac preview is not notarized. If macOS blocks the first launch, verify the 
 
 ![PicParty 十页同屏 · Ten collage pages in one workspace](docs/media/picparty-ten-page-preview.png)
 
-请在 GitHub Releases 中下载 `macOS-arm64` DMG 或 ZIP 和同版的 `SHA256SUMS.txt`。本版修复 Dock 和 Finder 深绿图标的左上角与右下角缺口。
+请在 GitHub Releases 中下载 `macOS-arm64` DMG 或 ZIP 和同版的 `SHA256SUMS.txt`。可以把当前页、勾选的任意几页或整本拼图导出到可写的本地盘、移动盘和已挂载的网络共享。导出窗口显示实际保存页数。中途遇到错误时，可以只重试余下的页。
+
+在访达连接 NAS 或 Windows 共享文件夹后，可在「导出作品 → 保存位置」直接选择它。直连的 NTFS 硬盘如果显示为只读，可以选 Mac 上的可写文件夹，或通过 Windows 的可写 SMB 共享把成品存回同一硬盘。[Apple 外置磁盘写入说明](https://support.apple.com/zh-cn/101830)
 
 首页「新建拼图」或 ⌘N 直接打开空白画布，可以把照片拖进指定照片框，也可以稍后手动导入。工作台也可恢复上次草稿、通过原生窗口打开 `.collage`，或从最近项目封面继续编辑。点击编辑器左上角品牌可返回工作台。
 

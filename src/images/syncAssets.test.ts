@@ -11,6 +11,21 @@ const asset = (fingerprint: string, originalPath = '/test/photo.png'): ImageAsse
 beforeEach(() => { vi.mocked(refreshAssets).mockReset(); state.project = { id: 'p', assets: { photo: asset('original') } }; });
 
 describe('external original synchronization', () => {
+  it('refreshes only placed photos and backgrounds from the pages requested for export', async () => {
+    const background = { ...asset('edited'), id: 'background' };
+    const offline = { ...asset('offline', '/offline/share/file.png'), id: 'offline' };
+    Object.assign(state.project, {
+      assets: { photo: asset('original'), background, offline },
+      pages: [
+        { id: 'first', frames: [{ imageAssetId: 'offline' }] },
+        { id: 'second', frames: [{ imageAssetId: 'photo' }, { imageAssetId: null }], backgroundImage: { imageAssetId: 'background' } },
+      ],
+    });
+    vi.mocked(refreshAssets).mockResolvedValue({ assets: [], errors: [] });
+    await syncCurrentAssets(['second']);
+    expect(refreshAssets).toHaveBeenCalledExactlyOnceWith([state.project.assets.photo, background]);
+  });
+
   it('serializes polling and export and reads the newest snapshot for the next request', async () => {
     let resolve!: (value: { assets: ImageAsset[]; errors: string[] }) => void;
     vi.mocked(refreshAssets).mockImplementationOnce(() => new Promise(done => { resolve = done; })).mockResolvedValueOnce({ assets: [asset('second')], errors: [] });

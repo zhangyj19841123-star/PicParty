@@ -5,12 +5,21 @@ import type { ImageAsset } from '../core/types';
 let queue: Promise<unknown> = Promise.resolve();
 
 /** Polling and export share a serial queue and read fresh snapshots when run. */
-export function syncCurrentAssets(): Promise<{ assets: ImageAsset[]; errors: string[]; projectId: string }> {
+export function syncCurrentAssets(pageIds?: readonly string[]): Promise<{ assets: ImageAsset[]; errors: string[]; projectId: string }> {
   const task = queue.then(async () => {
     const start = useEditorStore.getState();
     const projectId = start.project.id;
     const baseline = start.project.assets;
-    const snapshots = Object.values(baseline);
+    let snapshots = Object.values(baseline);
+    if (pageIds) {
+      const selected = new Set(pageIds), used = new Set<string>();
+      for (const page of start.project.pages) {
+        if (!selected.has(page.id)) continue;
+        if (page.backgroundImage) used.add(page.backgroundImage.imageAssetId);
+        for (const frame of page.frames) if (frame.imageAssetId) used.add(frame.imageAssetId);
+      }
+      snapshots = snapshots.filter(asset => used.has(asset.id));
+    }
     const result = { assets: [] as ImageAsset[], errors: [] as string[], projectId };
     for (let i = 0; i < snapshots.length; i += 1000) {
       const refreshed = await refreshAssets(snapshots.slice(i, i + 1000));

@@ -77,7 +77,13 @@ pub fn run() {
                     let _ = app.emit("archive-close-blocked", ());
                     return;
                 }
-                if app.state::<service::Service>().watermarks.has_active_jobs() {
+                let service = app.state::<service::Service>();
+                if service.has_active_exports() {
+                    api.prevent_exit();
+                    let _ = app.emit("export-close-blocked", ());
+                    return;
+                }
+                if service.watermarks.has_active_jobs() {
                     api.prevent_exit();
                     let _ = app.emit("watermark-close-blocked", ());
                     return;
